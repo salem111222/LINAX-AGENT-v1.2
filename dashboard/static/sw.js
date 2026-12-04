@@ -1,5 +1,5 @@
-// LINAX Agent V1.0 Service Worker
-const CACHE_NAME = 'linax-v1.0';
+// LINAX Agent V1.3 Service Worker
+const CACHE_NAME = 'linax-v1.3';
 
 self.addEventListener('install', (event) => {
   self.skipWaiting();

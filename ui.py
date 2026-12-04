@@ -34,6 +34,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
+    QPolygonF,
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 # Video playback for the HUD. Part of PyQt6, so it costs no new dependency —
@@ -82,8 +83,8 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "Agent V1.0"
-APP_PROTOCOL = "Agent V1.0"
+APP_VERSION  = "Agent V1.3"
+APP_PROTOCOL = "Agent V1.3"
 
 _DEFAULT_W, _DEFAULT_H = 1040, 720
 _MIN_W,     _MIN_H     = 460, 480
@@ -839,6 +840,563 @@ class HudCanvas(QWidget):
             p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
                        Qt.AlignmentFlag.AlignCenter, name)
 
+    @staticmethod
+    def _ink(col: QColor, alpha: float) -> QColor:
+        result = QColor(col)
+        result.setAlpha(max(0, min(255, int(alpha))))
+        return result
+
+    def _paint_stellar_mesh(self, p: QPainter, cx: float, cy: float,
+                            r: float) -> None:
+        main, state_acc = self._core_colours()
+        acc = state_acc if self.muted else QColor("#ffd166")
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+
+        glow = QRadialGradient(cx, cy, r * 1.05)
+        glow.setColorAt(0.0, self._ink(main, 58 + amp * 55))
+        glow.setColorAt(0.34, self._ink(acc, 28 + amp * 24))
+        glow.setColorAt(1.0, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QRectF(cx - r, cy - r, 2 * r, 2 * r))
+
+        for i in range(42):
+            angle = i * 2.399963 + 0.4
+            distance = r * (0.88 + 0.12 * ((i * 37) % 53) / 53)
+            twinkle = 0.45 + 0.55 * math.sin(t * (1.0 + i % 4) + i * 2.1) ** 2
+            p.setBrush(QBrush(self._ink(qcol(C.WHITE), 65 + 175 * twinkle)))
+            p.drawEllipse(QRectF(cx + math.cos(angle) * distance,
+                                 cy + math.sin(angle) * distance, 1.4, 1.4))
+
+        sphere = r * 0.70
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(self._ink(acc, 90 + amp * 80), 1.1))
+        p.drawEllipse(QRectF(cx - sphere, cy - sphere, sphere * 2, sphere * 2))
+        grid_pulse = 0.5 + 0.5 * math.sin(t * (2.6 if thinking else 1.5))
+        for meridian in range(10):
+            longitude = meridian * math.pi / 10
+            path = QPainterPath()
+            for step in range(41):
+                latitude = -math.pi / 2 + math.pi * step / 40
+                x = cx + sphere * math.cos(latitude) * math.sin(longitude)
+                y = cy + sphere * math.sin(latitude)
+                if step == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            depth = abs(math.cos(longitude))
+            alpha = 46 + depth * 88 + (grid_pulse * 28 if thinking else 0)
+            p.setPen(QPen(self._ink(acc if meridian % 3 == 0 else main,
+                                    alpha), 0.9))
+            p.drawPath(path)
+
+        for row in range(1, 8):
+            latitude = -math.pi / 2 + math.pi * row / 8
+            ring_r = sphere * math.cos(latitude)
+            p.setPen(QPen(self._ink(main, 56 + grid_pulse * 28), 0.75))
+            p.drawEllipse(QRectF(cx - ring_r, cy + sphere * math.sin(latitude)
+                                 - ring_r * 0.16, ring_r * 2, ring_r * 0.32))
+
+        for ring_index, tilt in enumerate((-24, 31)):
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(tilt)
+            p.setPen(QPen(self._ink(acc if ring_index == 0 else main,
+                                    105 + amp * 85), 1.5))
+            p.drawEllipse(QRectF(-r * 0.91, -r * 0.23,
+                                 r * 1.82, r * 0.46))
+            p.restore()
+
+        for node in range(14):
+            angle = node * math.tau / 14
+            distance = sphere * (0.45 + 0.36 * (node % 3) / 2)
+            pulse = 0.5 + 0.5 * math.sin(t * 2.2 - node * 0.8)
+            if thinking:
+                alpha = 70 + pulse * 180
+            elif self.speaking:
+                alpha = 105 + amp * 140
+            else:
+                alpha = 105 + pulse * 100
+            dot = r * (0.012 + (pulse * 0.008 if self.speaking else 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(self._ink(acc if node % 3 == 0 else qcol(C.WHITE),
+                                        alpha)))
+            p.drawEllipse(QRectF(cx + math.cos(angle) * distance - dot,
+                                 cy + math.sin(angle) * distance - dot,
+                                 dot * 2, dot * 2))
+
+        core_radius = r * (0.16 + 0.012 * math.sin(t * 2.0)
+                           + amp * (0.05 if self.speaking else 0.015))
+        p.setPen(QPen(self._ink(acc, 130 + amp * 100), max(1.0, r * 0.018)))
+        p.drawEllipse(QRectF(cx - core_radius, cy - core_radius,
+                             core_radius * 2, core_radius * 2))
+        core = QRadialGradient(cx, cy, core_radius)
+        core.setColorAt(0.0, self._ink(qcol(C.WHITE), 245))
+        core.setColorAt(0.25, self._ink(acc, 235))
+        core.setColorAt(1.0, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - core_radius, cy - core_radius,
+                             core_radius * 2, core_radius * 2))
+
+        if self.speaking:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(3):
+                wave = (t * 0.46 + i / 3.0) % 1.0
+                radius = r * (0.22 + wave * 0.56)
+                p.setPen(QPen(self._ink(acc, 150 * (1.0 - wave) * (0.4 + amp)),
+                              1.1 + amp * 1.5))
+                p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                     2 * radius, 2 * radius))
+        elif listening:
+            radius = r * (0.31 + 0.035 * math.sin(t * 2.4) + amp * 0.05)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(qcol(C.GREEN), 165 + amp * 80), 1.5))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 2 * radius, 2 * radius))
+        elif thinking:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            pulse = 0.5 + 0.5 * math.sin(t * 2.0)
+            p.setPen(QPen(self._ink(acc, 120 + pulse * 90), 1.6))
+            box = QRectF(cx - r * 0.29, cy - r * 0.29,
+                         r * 0.58, r * 0.58)
+            p.drawArc(box, 28 * 16, 104 * 16)
+            p.drawArc(box, 208 * 16, 72 * 16)
+
+    def _paint_orbit(self, p: QPainter, cx: float, cy: float, r: float) -> None:
+        main, acc = self._core_colours()
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+        speed = 1.8 if thinking else (1.15 if self.speaking else 0.42)
+
+        for i, (radius, flatten, direction) in enumerate((
+                (0.79, 0.28, 1), (0.62, 0.58, -1), (0.45, 0.84, 1))):
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(t * speed * direction + i * 27)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            style = Qt.PenStyle.DashLine if thinking and i == 1 \
+                else Qt.PenStyle.SolidLine
+            pen = QPen(self._ink(acc if i == 0 else main,
+                                 115 if i == 0 else 76), 1.5, style)
+            p.setPen(pen)
+            rx, ry = r * radius, r * radius * flatten
+            p.drawEllipse(QRectF(-rx, -ry, 2 * rx, 2 * ry))
+            angle = t * speed * direction * (1.4 + i * 0.4) + i * 2.0
+            sx, sy = math.cos(angle) * rx, math.sin(angle) * ry
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(self._ink(acc if i == 0 else main,
+                                        200 + amp * 55)))
+            dot = r * (0.035 + (amp * 0.025 if self.speaking else 0))
+            p.drawEllipse(QRectF(sx - dot, sy - dot, 2 * dot, 2 * dot))
+            p.restore()
+
+        pulse = 1.0 + (amp * 0.32 if self.speaking else
+                       0.035 * math.sin(t * 2.2) if listening else 0.0)
+        core_r = r * 0.19 * pulse
+        core = QRadialGradient(cx - core_r * 0.25, cy - core_r * 0.3,
+                               core_r * 1.6)
+        core.setColorAt(0, self._ink(qcol(C.WHITE), 245))
+        core.setColorAt(0.35, self._ink(main, 230))
+        core.setColorAt(1, self._ink(acc, 5))
+        p.setPen(QPen(self._ink(acc, 175), 1.2))
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - core_r, cy - core_r,
+                             2 * core_r, 2 * core_r))
+
+        if listening:
+            angle = t * 105
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(qcol(C.GREEN), 190), 1.4))
+            p.drawArc(QRectF(cx - r * 0.94, cy - r * 0.94,
+                             r * 1.88, r * 1.88),
+                      int(angle * 16), 72 * 16)
+        elif self.speaking:
+            radius = r * (0.26 + 0.12 * amp)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(acc, 155 + amp * 90), 1.5))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 2 * radius, 2 * radius))
+
+    def _paint_bloom(self, p: QPainter, cx: float, cy: float, r: float) -> None:
+        main, acc = self._core_colours()
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+        turn = t * (1.25 if thinking else (0.55 if listening else 0.82))
+        openness = 0.55 if thinking else (0.83 if listening else 0.72)
+        if listening:
+            openness += 0.08 * math.sin(t * 2.0) + amp * 0.08
+        if self.speaking:
+            openness += amp * 0.45
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for i in range(10):
+            angle = turn + i * 36.0
+            petal_len = r * (0.38 + openness * 0.24)
+            petal_w = r * (0.13 + (amp * 0.045 if self.speaking else 0))
+            p.save()
+            p.translate(cx, cy)
+            p.rotate(angle)
+            shade = acc if i % 3 == 0 else main
+            p.setPen(QPen(self._ink(shade, 130 + (amp * 80 if self.speaking else 0)),
+                          1.3))
+            p.setBrush(QBrush(self._ink(shade, 20 + (amp * 25
+                                                     if self.speaking else 0))))
+            p.drawEllipse(QRectF(-petal_w / 2, -petal_len,
+                                 petal_w, petal_len * 0.78))
+            p.setPen(QPen(self._ink(shade, 115), 1.0))
+            p.drawLine(QPointF(0, -r * 0.12), QPointF(0, -petal_len * 0.92))
+            p.restore()
+
+        core_r = r * (0.15 + (amp * 0.045 if self.speaking else 0))
+        core = QRadialGradient(cx, cy, core_r * 2.0)
+        core.setColorAt(0, self._ink(qcol(C.WHITE), 240))
+        core.setColorAt(0.32, self._ink(acc, 220))
+        core.setColorAt(1, self._ink(main, 0))
+        p.setPen(QPen(self._ink(main, 210), 1.4))
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - core_r, cy - core_r,
+                             core_r * 2, core_r * 2))
+
+        if listening:
+            radius = r * (0.84 + 0.025 * math.sin(t * 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(qcol(C.GREEN), 130 + amp * 85), 1.2))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 2 * radius, 2 * radius))
+        elif thinking:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(acc, 185), 1.4))
+            p.drawArc(QRectF(cx - r * 0.28, cy - r * 0.28,
+                             r * 0.56, r * 0.56),
+                      int(t * 420) % 5760, 240 * 16)
+
+    def _paint_quantum_wave(self, p: QPainter, cx: float, cy: float,
+                            r: float) -> None:
+        main, state_acc = self._core_colours()
+        acc = state_acc if self.muted else QColor("#b573ff")
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+        glow = QRadialGradient(cx, cy, r * 0.95)
+        glow.setColorAt(0, self._ink(acc, 58 + amp * 75))
+        glow.setColorAt(0.55, self._ink(main, 28))
+        glow.setColorAt(1, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+
+        phase = t * (2.3 if thinking else (1.55 if self.speaking else 0.72))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for strand in range(9):
+            path = QPainterPath()
+            offset = (strand - 4) * r * 0.075
+            for step in range(65):
+                u = -1.0 + 2.0 * step / 64
+                envelope = 0.22 + 0.78 * (1.0 - abs(u) ** 1.4)
+                wave = math.sin(u * 6.0 + phase + strand * 0.48)
+                y = cy + offset + wave * r * (0.085 + amp * 0.07
+                                              if self.speaking else 0.085) * envelope
+                x = cx + u * r * 0.98
+                if step == 0:
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+            shade = acc if strand % 3 == 0 else main
+            alpha = 95 + (amp * 90 if self.speaking else 0)
+            p.setPen(QPen(self._ink(shade, alpha), 0.8 + (0.7 if strand == 4 else 0)))
+            p.drawPath(path)
+
+        pulse = math.sin(t * (2.4 if listening else 1.8))
+        for ring in range(6):
+            base = 0.22 + ring * 0.125
+            radius = r * (base + (0.012 * pulse if listening else 0)
+                          + (amp * 0.025 if self.speaking else 0))
+            p.setPen(QPen(self._ink(acc if ring % 2 else main,
+                                    70 + ring * 12 + amp * 45), 1.0))
+            p.drawEllipse(QRectF(cx - radius, cy - radius * 0.92,
+                                 radius * 2, radius * 1.84))
+
+        core_radius = r * (0.12 + (amp * 0.10 if self.speaking else
+                                   0.025 * (pulse + 1)))
+        core = QRadialGradient(cx, cy, core_radius * 2.0)
+        core.setColorAt(0, self._ink(qcol(C.WHITE), 250))
+        core.setColorAt(0.28, self._ink(acc, 235))
+        core.setColorAt(1, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - core_radius * 2, cy - core_radius * 2,
+                             core_radius * 4, core_radius * 4))
+
+        if listening:
+            radius = r * (0.84 + 0.025 * pulse)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(self._ink(qcol(C.GREEN), 145 + amp * 70), 1.5))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 radius * 2, radius * 2))
+        elif thinking:
+            p.setPen(QPen(self._ink(acc, 105 + (pulse + 1) * 55), 1.3,
+                          Qt.PenStyle.DashLine))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QRectF(cx - r * 0.91, cy - r * 0.91,
+                                 r * 1.82, r * 1.82))
+        elif self.speaking:
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            for i in range(3):
+                radius = r * (0.42 + ((t * 0.42 + i / 3) % 1) * 0.52)
+                p.setPen(QPen(self._ink(acc, 135 * (1 - radius / (r * 1.2))
+                                        * (0.45 + amp)), 1.3 + amp))
+                p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                     radius * 2, radius * 2))
+
+    def _paint_circuit_sphere(self, p: QPainter, cx: float, cy: float,
+                              r: float) -> None:
+        state_main, state_acc = self._core_colours()
+        main = state_main if self.muted else QColor("#ff3f78")
+        acc = state_acc if self.muted else QColor("#ff9b55")
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+        sphere = r * 0.72
+
+        glow = QRadialGradient(cx, cy, r * 1.05)
+        glow.setColorAt(0, self._ink(acc, 62 + amp * 85))
+        glow.setColorAt(0.65, self._ink(main, 24))
+        glow.setColorAt(1, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QRectF(cx - r, cy - r, r * 2, r * 2))
+
+        for i in range(38):
+            angle = i * 2.399963
+            distance = r * (0.82 + 0.17 * ((i * 19) % 37) / 37)
+            twinkle = 0.4 + 0.6 * math.sin(t * 1.7 + i) ** 2
+            p.setBrush(QBrush(self._ink(qcol(C.WHITE), 45 + twinkle * 125)))
+            p.drawEllipse(QRectF(cx + math.cos(angle) * distance,
+                                 cy + math.sin(angle) * distance, 1.2, 1.2))
+
+        p.save()
+        clip = QPainterPath()
+        clip.addEllipse(QRectF(cx - sphere, cy - sphere, sphere * 2, sphere * 2))
+        p.setClipPath(clip)
+        interior = QRadialGradient(cx - sphere * 0.18, cy - sphere * 0.25,
+                                   sphere * 1.4)
+        interior.setColorAt(0, self._ink(acc, 72 + amp * 55))
+        interior.setColorAt(1, self._ink(main, 5))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(interior))
+        p.drawEllipse(QRectF(cx - sphere, cy - sphere, sphere * 2, sphere * 2))
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        for ring in (0.28, 0.52, 0.76):
+            radius = sphere * ring
+            p.setPen(QPen(self._ink(main, 44 + ring * 35), 0.8))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 radius * 2, radius * 2))
+
+        for trace in range(20):
+            angle = trace * math.tau / 20
+            bend = angle + (0.13 if trace % 2 else -0.13)
+            path = QPainterPath()
+            path.moveTo(cx + math.cos(angle) * sphere * 0.12,
+                        cy + math.sin(angle) * sphere * 0.12)
+            path.lineTo(cx + math.cos(angle) * sphere * 0.34,
+                        cy + math.sin(angle) * sphere * 0.34)
+            path.lineTo(cx + math.cos(bend) * sphere * 0.42,
+                        cy + math.sin(bend) * sphere * 0.42)
+            path.lineTo(cx + math.cos(bend) * sphere * 0.58,
+                        cy + math.sin(bend) * sphere * 0.58)
+            path.lineTo(cx + math.cos(angle) * sphere * 0.66,
+                        cy + math.sin(angle) * sphere * 0.66)
+            path.lineTo(cx + math.cos(angle) * sphere * 0.83,
+                        cy + math.sin(angle) * sphere * 0.83)
+            flow = 0.5 + 0.5 * math.sin(t * 2.2 - trace * 0.7)
+            alpha = 88 + (flow * 105 if thinking else 0)
+            if self.speaking:
+                alpha += amp * 100
+            p.setPen(QPen(self._ink(acc if trace % 4 == 0 else main,
+                                    alpha), 1.0 + (amp if self.speaking else 0)))
+            p.drawPath(path)
+
+            for radius, offset in ((0.42, bend), (0.58, bend), (0.83, angle)):
+                dot = sphere * (0.018 + (0.009 * flow if thinking else 0)
+                                + (amp * 0.012 if self.speaking else 0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(self._ink(acc if trace % 4 == 0 else main,
+                                            100 + flow * 120)))
+                x = cx + math.cos(offset) * sphere * radius
+                y = cy + math.sin(offset) * sphere * radius
+                p.drawEllipse(QRectF(x - dot, y - dot, dot * 2, dot * 2))
+
+        core_radius = sphere * (0.14 + (amp * 0.08 if self.speaking else
+                                        0.015 * (1 + math.sin(t * 2))))
+        core = QRadialGradient(cx, cy, core_radius * 2.2)
+        core.setColorAt(0, self._ink(qcol(C.WHITE), 250))
+        core.setColorAt(0.28, self._ink(acc, 245))
+        core.setColorAt(1, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - core_radius * 2, cy - core_radius * 2,
+                             core_radius * 4, core_radius * 4))
+        p.restore()
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(self._ink(acc, 120 + amp * 90), 1.3))
+        p.drawEllipse(QRectF(cx - sphere, cy - sphere, sphere * 2, sphere * 2))
+        if listening:
+            scan_y = cy + math.sin(t * 1.1) * sphere * 0.48
+            p.setPen(QPen(self._ink(qcol(C.GREEN), 180), 1.8))
+            p.drawLine(QPointF(cx - sphere * 0.82, scan_y),
+                       QPointF(cx + sphere * 0.82, scan_y))
+        elif thinking:
+            radius = sphere * (0.87 + 0.025 * math.sin(t * 2.6))
+            p.setPen(QPen(self._ink(acc, 120 + 70 * (0.5 + 0.5
+                                                     * math.sin(t * 2.6))),
+                           1.2, Qt.PenStyle.DashLine))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 radius * 2, radius * 2))
+        elif self.speaking:
+            for i in range(3):
+                radius = sphere * (1.12 + ((t * 0.38 + i / 3) % 1) * 0.28)
+                p.setPen(QPen(self._ink(acc, 130 * (1 - i * 0.22)
+                                        * (0.45 + amp)), 1.4 + amp))
+                p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                     radius * 2, radius * 2))
+
+    def _paint_particle_sphere(self, p: QPainter, cx: float, cy: float,
+                               r: float) -> None:
+        main, acc = self._core_colours()
+        t, amp = self._core_phase, self._amp_disp
+        thinking = self.state in ("THINKING", "PROCESSING")
+        listening = self.state == "LISTENING"
+        sphere = r * 0.76
+        phase_speed = 2.5 if thinking else (1.7 if self.speaking else 0.72)
+
+        top, violet, pink, ember = (
+            QColor("#55aaff"), QColor("#925bff"),
+            QColor("#ff4c94"), QColor("#ff7138"),
+        )
+
+        def mix(a: QColor, b: QColor, amount: float) -> QColor:
+            amount = max(0.0, min(1.0, amount))
+            return QColor(
+                int(a.red() + (b.red() - a.red()) * amount),
+                int(a.green() + (b.green() - a.green()) * amount),
+                int(a.blue() + (b.blue() - a.blue()) * amount),
+            )
+
+        palette = []
+        for band in range(4):
+            v = (band + 0.5) / 4
+            if v < 0.36:
+                color = mix(top, violet, v / 0.36)
+            elif v < 0.72:
+                color = mix(violet, pink, (v - 0.36) / 0.36)
+            else:
+                color = mix(pink, ember, (v - 0.72) / 0.28)
+            palette.append(QColor(main) if self.muted else color)
+
+        halo = QRadialGradient(cx, cy, sphere * 1.12)
+        halo.setColorAt(0, self._ink(QColor("#30245f"), 36 + amp * 32))
+        halo.setColorAt(0.76, self._ink(QColor("#191337"), 30))
+        halo.setColorAt(1, self._ink(main, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(halo))
+        p.drawEllipse(QRectF(cx - sphere * 1.12, cy - sphere * 1.12,
+                             sphere * 2.24, sphere * 2.24))
+
+        dots = [[[[] for _ in range(3)] for _ in range(4)]
+                for _ in range(4)]
+        latitude_count, longitude_count = 32, 84
+        tilt = 0.42
+        for row in range(latitude_count):
+            latitude = -math.pi / 2 + math.pi * (row + 0.5) / latitude_count
+            vertical = (math.sin(latitude) + 1.0) * 0.5
+            color_band = min(3, int(vertical * 4))
+            for column in range(longitude_count):
+                longitude = math.tau * column / longitude_count
+                phase = t * phase_speed + longitude * 3.2 + latitude * 4.5
+                ripple = (math.sin(phase)
+                          + 0.35 * math.sin(longitude * 7 - latitude * 9
+                                            + t * 1.1))
+                if thinking:
+                    displacement = ripple * 0.035
+                    flow = 0.5 + 0.5 * math.sin(
+                        t * 3.2 - longitude * 4.0 + latitude * 2.2)
+                elif self.speaking:
+                    displacement = ripple * (0.025 + amp * 0.11)
+                    flow = 0.45 + 0.55 * math.sin(
+                        t * 2.1 + longitude * 2.6 - latitude * 3.0) ** 2
+                else:
+                    displacement = ripple * (0.02 + amp * 0.025)
+                    flow = 0.5 + 0.5 * math.sin(
+                        t * 0.9 + longitude * 2.0 + latitude)
+                displacement *= max(0.0, math.cos(latitude))
+
+                x_unit = math.cos(latitude) * math.cos(longitude)
+                y_unit = math.sin(latitude)
+                z_unit = math.cos(latitude) * math.sin(longitude)
+                y_tilted = y_unit * math.cos(tilt) - z_unit * math.sin(tilt)
+                depth = y_unit * math.sin(tilt) + z_unit * math.cos(tilt)
+                depth_band = min(3, max(0, int((depth + 1.0) * 2)))
+                flow_band = min(2, int(flow * 3))
+                radius = sphere * (1.0 + displacement)
+                perspective = 1.0 + depth * 0.035
+                x = cx + radius * x_unit * perspective
+                y = cy + radius * y_tilted * perspective
+                dots[color_band][depth_band][flow_band].append(QPointF(x, y))
+
+        for color_band in range(4):
+            for depth_band in range(4):
+                for flow_band in range(3):
+                    points = dots[color_band][depth_band][flow_band]
+                    if not points:
+                        continue
+                    alpha = (48 + depth_band * 42 + flow_band * 38
+                             + (amp * 70 if self.speaking else 0))
+                    pen = QPen(self._ink(palette[color_band], alpha),
+                               1.55 + flow_band * 0.42
+                               + (amp * 0.55 if self.speaking else 0))
+                    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                    p.setPen(pen)
+                    p.drawPoints(QPolygonF(points))
+
+        core = QRadialGradient(cx, cy, sphere * 0.055)
+        core_color = acc if self.muted else QColor("#f4eaff")
+        core.setColorAt(0, self._ink(qcol(C.WHITE), 210))
+        core.setColorAt(0.3, self._ink(core_color, 100 + amp * 90))
+        core.setColorAt(1, self._ink(acc, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QRectF(cx - sphere * 0.055, cy - sphere * 0.055,
+                             sphere * 0.11, sphere * 0.11))
+
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        if listening:
+            radius = sphere * (1.04 + 0.025 * math.sin(t * 1.7))
+            p.setPen(QPen(self._ink(palette[2] if not self.muted else acc,
+                                    100 + amp * 75), 1.2))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 radius * 2, radius * 2))
+        elif thinking:
+            wave = (t * 0.22) % 1.0
+            radius = sphere * (0.18 + wave * 0.86)
+            p.setPen(QPen(self._ink(acc, 145 * (1.0 - wave)), 1.3))
+            p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                 radius * 2, radius * 2))
+        elif self.speaking:
+            for ring in range(3):
+                wave = (t * 0.34 + ring / 3.0) % 1.0
+                radius = sphere * (1.03 + wave * 0.34)
+                p.setPen(QPen(self._ink(acc, 135 * (1.0 - wave)
+                                        * (0.35 + amp)), 1.0 + amp))
+                p.drawEllipse(QRectF(cx - radius, cy - radius,
+                                     radius * 2, radius * 2))
+
     def paintEvent(self, _):
         p = QPainter(self)
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
@@ -883,15 +1441,27 @@ class HudCanvas(QWidget):
                     _acc = qcol(C.PRI)
             self._avatar.paint(p, cx, _head_cy, _r_head, _main, _acc, qcol(C.BG))
 
-        # reactor core — the other centrepiece, and the fallback if the head
-        # could not be built. There is no third path: the old face.png branch
-        # was unreachable (no such file ships) and the bare orb it fell through
-        # to is what this replaces.
+        # Core styles share the same size and state clock; the original two
+        # renderers stay separate so their appearance is unchanged.
         else:
             _band_t = 12.0
             _band_h = max(60.0, _sy_status - 12.0 - _band_t)
             _r = min(W * 0.46, _band_h / 2.0)
-            self._paint_core(p, cx, _band_t + _band_h / 2.0, _r, W, _band_h)
+            _core_y = _band_t + _band_h / 2.0
+            if self.hud_style == "orbit":
+                self._paint_orbit(p, cx, _core_y, _r)
+            elif self.hud_style == "bloom":
+                self._paint_bloom(p, cx, _core_y, _r)
+            elif self.hud_style == "stellar_mesh":
+                self._paint_stellar_mesh(p, cx, _core_y, _r)
+            elif self.hud_style == "quantum_wave":
+                self._paint_quantum_wave(p, cx, _core_y, _r)
+            elif self.hud_style == "circuit_sphere":
+                self._paint_circuit_sphere(p, cx, _core_y, _r)
+            elif self.hud_style == "particle_sphere":
+                self._paint_particle_sphere(p, cx, _core_y, _r)
+            else:
+                self._paint_core(p, cx, _core_y, _r, W, _band_h)
 
         # status text
         sy = _sy_status
@@ -2756,9 +3326,8 @@ class ProvidersOverlay(_HudOverlay):
     # for — the installed voices — has arrived. A signal rather than a direct
     # call because the worker must not touch a widget.
     _live_ready = pyqtSignal()
-    # (provider id, [(value, label), ...]) from a worker that went and asked an
-    # endpoint what it offers.
-    _models_ready = pyqtSignal(str, list)
+    # (provider id, config fingerprint, rows, error) from the model-list worker.
+    _models_ready = pyqtSignal(str, str, list, str)
     _OW = 760                       # the window's own minimum is 820
 
     # Which provider fills each slot, and what the slot is FOR — in the words
@@ -2787,8 +3356,9 @@ class ProvidersOverlay(_HudOverlay):
         # nothing in this folder may run before somebody opens it.
         self._live_ready.connect(self._on_live_ready)
         self._models_ready.connect(self._on_models_ready)
-        self._model_cache: dict[str, list] = {}
+        self._model_cache: dict[tuple[str, str], list] = {}
         self._fetching: set = set()
+        self._model_fetch_timers: dict[str, QTimer] = {}
         for _kind in ("tts", "stt", "llm"):
             for _decl in registry.discover(_kind):
                 try:
@@ -2963,37 +3533,90 @@ class ProvidersOverlay(_HudOverlay):
         Off the interface thread, because it is a network call — a local server
         answers in milliseconds and a cloud one does not, and a panel that
         freezes while it finds out is worse than one that fills in a second
-        later. Failure is silent: not reaching the endpoint yet is the normal
-        state while somebody is still typing an address, and TEST is where a
-        real answer about reachability belongs."""
+        later. The cache key includes the endpoint and credential because one
+        module serves many unrelated APIs."""
         import threading
 
-        if not pid or pid in self._fetching:
+        if not pid:
             return
         try:
-            values = self._values(pid) or dict(self._get_cfg(pid))
+            values = dict(self._get_cfg(pid))
+            values.update(self._values(pid))
         except Exception:
             values = dict(self._get_cfg(pid))
-        if not values.get("base_url") and not values.get("api_key"):
+        cache_key = self._model_cache_key(pid, values)
+        fetch_key = (pid, cache_key)
+        if fetch_key in self._fetching:
             return
-        self._fetching.add(pid)
+        if not values.get("base_url"):
+            return
+        cached = self._model_cache.get(fetch_key)
+        if cached:
+            self._models_ready.emit(pid, cache_key, list(cached), "")
+            return
+        self._fetching.add(fetch_key)
+        self._say(pid, "reading models…", C.TEXT_DIM)
 
         def work():
             items = []
+            error = ""
             try:
                 inst = self._registry.build(pid, values)
                 if hasattr(inst, "models"):
                     items = [(m, m) for m in inst.models(timeout=6.0)]
                 elif hasattr(inst, "voices"):
                     items = list(inst.voices())
-            except Exception:
-                items = []
+            except Exception as e:
+                error = f"{type(e).__name__}: {str(e)[:120]}"
             finally:
-                self._fetching.discard(pid)
-            if items:
-                self._models_ready.emit(pid, items)
+                self._fetching.discard(fetch_key)
+            self._models_ready.emit(pid, cache_key, items, error)
 
         threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _model_cache_key(pid: str, values: dict) -> str:
+        import hashlib
+
+        identity = "\0".join((
+            pid,
+            str(values.get("base_url") or "").strip().rstrip("/"),
+            str(values.get("api_key") or "").strip(),
+        ))
+        return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+    def _schedule_models_fetch(self, pid: str) -> None:
+        timer = self._model_fetch_timers.get(pid)
+        if timer is None:
+            timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.timeout.connect(lambda p=pid: self._fetch_models(p))
+            self._model_fetch_timers[pid] = timer
+        timer.start(650)
+
+    def _base_url_changed(self, pid: str) -> None:
+        stored_url = str(self._get_cfg(pid).get("base_url") or "").strip().rstrip("/")
+        current_url = str(self._values(pid).get("base_url") or "").strip().rstrip("/")
+        if current_url != stored_url:
+            api_key = self._edits.get(pid, {}).get("api_key")
+            if api_key is not None and api_key[0].text():
+                api_key[0].clear()
+            model = self._edits.get(pid, {}).get("model")
+            if model is not None and isinstance(model[0], QComboBox):
+                model[0].setCurrentText("")
+        self._schedule_models_fetch(pid)
+
+    def _show_cached_models_or_fetch(self, pid: str) -> None:
+        values = dict(self._get_cfg(pid))
+        values.update(self._values(pid))
+        cache_key = self._model_cache_key(pid, values)
+        cached = self._model_cache.get((pid, cache_key))
+        if cached:
+            QTimer.singleShot(
+                0, lambda p=pid, k=cache_key, rows=list(cached):
+                self._on_models_ready(p, k, rows, ""))
+        else:
+            QTimer.singleShot(0, lambda p=pid: self._fetch_models(p))
 
     def _prepare(self, pid: str) -> None:
         """Let a provider get itself ready as soon as it is configured.
@@ -3020,9 +3643,20 @@ class ProvidersOverlay(_HudOverlay):
 
         threading.Thread(target=lambda: fn(values, report), daemon=True).start()
 
-    def _on_models_ready(self, pid: str, items: list) -> None:
-        self._model_cache[pid] = list(items)
+    def _on_models_ready(self, pid: str, cache_key: str, items: list,
+                         error: str) -> None:
+        if items:
+            self._model_cache[(pid, cache_key)] = list(items)
         if self.isHidden():
+            return
+        values = dict(self._get_cfg(pid))
+        values.update(self._values(pid))
+        if cache_key != self._model_cache_key(pid, values):
+            return
+        if not items:
+            message = (f"Model list unavailable: {error}" if error
+                       else "No models were returned. Check the API URL/key and refresh.")
+            self._say(pid, message, C.RED if error else C.TEXT_DIM)
             return
         key = ("voice_id" if "voice_id" in self._edits.get(pid, {})
                else "model")
@@ -3173,6 +3807,17 @@ class ProvidersOverlay(_HudOverlay):
                 return eid
         return best or (entries[0][0] if len(entries) == 1 else "")
 
+    @staticmethod
+    def _catalog_values(eid: str, entry: dict, current: dict) -> dict:
+        values = dict(entry.get("values") or {})
+        old_url = str(current.get("base_url") or "").strip().rstrip("/")
+        new_url = str(values.get("base_url") or "").strip().rstrip("/")
+        if ((new_url and new_url != old_url)
+                or (eid == "custom" and current.get("catalog") != eid)):
+            values.update(model="", api_key="")
+        values["catalog"] = eid
+        return values
+
     # ── body ─────────────────────────────────────────────────────────────────
     def _clear(self, lay) -> None:
         while lay.count():
@@ -3262,12 +3907,7 @@ class ProvidersOverlay(_HudOverlay):
 
         if pid_now:
             self._fields_into(lay, slot, pid_now, eid_now)
-            # If a list was already fetched, use it; if not, go and get one.
-            if self._model_cache.get(pid_now):
-                QTimer.singleShot(0, lambda p=pid_now: self._on_models_ready(
-                    p, self._model_cache[p]))
-            else:
-                QTimer.singleShot(0, lambda p=pid_now: self._fetch_models(p))
+            self._show_cached_models_or_fetch(pid_now)
         return w
 
     def _slot_changed(self, slot: str, box: QComboBox) -> None:
@@ -3282,11 +3922,13 @@ class ProvidersOverlay(_HudOverlay):
             from memory.config_manager import save_provider_config
             for _p, _e, entry, _d in self._catalog(slot):
                 if _p == pid and _e == eid:
-                    values = dict(entry.get("values") or {})
-                    values["catalog"] = eid
+                    values = self._catalog_values(eid, entry,
+                                                  self._get_cfg(pid))
                     save_provider_config(pid, values)
                     break
-            self._fetch_models(pid)
+            # Do not let the queued redraw save the old catalog's widgets on
+            # top of the new endpoint settings.
+            self._edits.pop(pid, None)
         QTimer.singleShot(0, self._rebuild_body)
 
     def _fields_into(self, lay, slot: str, pid: str, eid: str) -> None:
@@ -3397,6 +4039,20 @@ class ProvidersOverlay(_HudOverlay):
                 fields[f.key] = (w, f)
 
         self._edits[pid] = fields
+        for key in ("base_url", "api_key"):
+            if key not in shown:
+                continue
+            widget = shown[key][0]
+            if isinstance(widget, QComboBox) and widget.isEditable():
+                if key == "base_url":
+                    widget.lineEdit().textChanged.connect(
+                        lambda _text, p=pid: self._base_url_changed(p))
+                else:
+                    widget.lineEdit().textChanged.connect(
+                        lambda _text, p=pid: self._schedule_models_fetch(p))
+            elif isinstance(widget, QLineEdit):
+                widget.textChanged.connect(
+                    lambda _text, p=pid: self._schedule_models_fetch(p))
 
     def _make_widget(self, pid: str, f, value):
         if f.kind == "choice":
@@ -3493,6 +4149,13 @@ class ProvidersOverlay(_HudOverlay):
                     "Uses the model you chose for ② THINKING.", 7, C.TEXT_DIM))
             else:
                 self._fields_into(lay, "llm", cur_pid, cur_eid)
+                self._show_cached_models_or_fetch(cur_pid)
+                lay.addWidget(self._btn(
+                    "USE THIS AI FOR THE CONVERSATION",
+                    self._use_sidecar_for_conversation, C.PRI))
+                lay.addWidget(self._label(
+                    "Switches the main assistant from Gemini Live to this AI.",
+                    7, C.TEXT_DIM))
         else:
             lay.addWidget(self._label(
                 "Left as it is, these keep using Gemini and stop working when "
@@ -3517,10 +4180,22 @@ class ProvidersOverlay(_HudOverlay):
             from memory.config_manager import save_provider_config
             for _p, _e, entry, _d in self._catalog("llm"):
                 if _p == pid and _e == eid:
-                    values = dict(entry.get("values") or {})
-                    values["catalog"] = eid
+                    values = self._catalog_values(eid, entry,
+                                                  self._get_cfg(pid))
                     save_provider_config(pid, values)
                     break
+            self._edits.pop(pid, None)
+        QTimer.singleShot(0, self._rebuild_body)
+
+    def _use_sidecar_for_conversation(self, _checked: bool = False) -> None:
+        pid, eid = self._sidecar_choice()
+        if not pid:
+            return
+        self._remember_edits()
+        self._mode = "pipeline"
+        self._pipe["llm"] = pid
+        self._picked["llm"] = eid
+        self._refresh_cards()
         QTimer.singleShot(0, self._rebuild_body)
 
     def _update_footer(self) -> None:
@@ -3651,6 +4326,7 @@ class ProvidersOverlay(_HudOverlay):
 
     def _list(self, pid: str) -> None:
         values = self._values(pid)          # before processEvents — see _test
+        cache_key = self._model_cache_key(pid, values)
         self._say(pid, "reading…", C.TEXT_DIM)
         QApplication.processEvents()
         try:
@@ -3666,6 +4342,8 @@ class ProvidersOverlay(_HudOverlay):
             self._say(pid, f"✕  {type(e).__name__}: {str(e)[:150]}", C.RED)
             return
 
+        if items:
+            self._model_cache[(pid, cache_key)] = list(items)
         entry = self._edits.get(pid, {}).get(key)
         if entry is None or not items:
             self._say(pid, f"✓  {len(items)} found." if items else "None found.",
@@ -3720,10 +4398,17 @@ class ProvidersOverlay(_HudOverlay):
         threading.Thread(target=work, daemon=True).start()
 
     def _apply(self) -> None:
-        from memory.config_manager import (get_pipeline, get_provider_mode,
-                                           save_providers)
+        from memory.config_manager import (get_pipeline, get_provider_config,
+                                           get_provider_mode, save_providers)
 
-        before = (get_provider_mode(), dict(get_pipeline()))
+        def active_settings():
+            pipeline = get_pipeline()
+            provider_ids = {str(pipeline.get(slot) or "").strip()
+                            for slot in ("stt", "llm", "tts")}
+            provider_ids.discard("")
+            return {pid: get_provider_config(pid) for pid in provider_ids}
+
+        before = (get_provider_mode(), dict(get_pipeline()), active_settings())
 
         # ONE write, not five. See save_providers for what the five cost.
         creds = {pid: self._values(pid) for pid in list(self._edits)}
@@ -3752,7 +4437,7 @@ class ProvidersOverlay(_HudOverlay):
         except Exception:
             pass
 
-        after = (get_provider_mode(), dict(get_pipeline()))
+        after = (get_provider_mode(), dict(get_pipeline()), active_settings())
         self.hide()
         # Background-request settings take effect on the next call with no
         # reconnect. Only the conversation engine needs the session rebuilt.
@@ -5526,7 +6211,7 @@ class MainWindow(QMainWindow):
         self._title_lbl.setFont(QFont("Courier New", 21, QFont.Weight.Bold))
         self._title_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; letter-spacing: 3px;")
         mid.addWidget(self._title_lbl)
-        _sub_text = ("Agent V1.0 • Personal AI Assistant"
+        _sub_text = ("Agent V1.3 • Personal AI Assistant"
                      if _disp in ("LINAX", "L.I.N.A.X")
                      else "Personal AI Assistant")
         self._sub_lbl = QLabel(_sub_text)
@@ -6877,7 +7562,7 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "_sub_lbl"):
             disp = self._assistant_name.upper()
-            base_sub = ("Agent V1.0 • Personal AI Assistant"
+            base_sub = ("Agent V1.3 • Personal AI Assistant"
                         if disp in ("LINAX", "L.I.N.A.X")
                         else "Personal AI Assistant")
             if eff_mood != "normal":
@@ -6983,24 +7668,32 @@ class MainWindow(QMainWindow):
 
 
     def _refresh_hud_btn(self):
-        from memory.config_manager import get_hud_style
-        face = get_hud_style() == "face"
-        # Neither state is "off", so both read as active — this is a choice
-        # between two things, not a switch with a disabled side.
-        style = f"""
+        from memory.config_manager import HUD_STYLES, get_hud_style
+        style_id = get_hud_style()
+        names = {
+            "face": "ANIMATED FACE",
+            "core": "REACTOR CORE",
+            "orbit": "ORBITAL CORE",
+            "bloom": "NEURAL BLOOM",
+            "stellar_mesh": "STELLAR MESH",
+            "quantum_wave": "QUANTUM WAVE",
+            "circuit_sphere": "CIRCUIT SPHERE",
+            "particle_sphere": "PARTICLE SPHERE",
+        }
+        index = HUD_STYLES.index(style_id)
+        button_style = f"""
             QPushButton {{ background: {C.PANEL2}; color: {C.PRI};
                 border: 1px solid {C.BORDER_A}; border-radius: 3px;
                 text-align: left; padding: 0 8px; }}
             QPushButton:hover {{ color: {C.WHITE}; border: 1px solid {C.BORDER_B}; }}"""
-        self._hud_btn.setText("🧑  HUD: ANIMATED FACE" if face
-                              else "◉  HUD: REACTOR CORE")
-        self._hud_btn.setStyleSheet(style)
+        self._hud_btn.setText(
+            f"◈  HUD: {names.get(style_id, style_id.upper())} "
+            f"({index + 1}/{len(HUD_STYLES)})")
+        self._hud_btn.setStyleSheet(button_style)
         self._hud_btn.setToolTip(
-            "An animated head that speaks your words and shows what LINAX is "
-            "doing. Tap to switch to the reactor core."
-            if face else
-            "A reactor core that turns with the state and moves with your voice. "
-            "Tap to switch to the animated head.")
+            f"Click to cycle through {len(HUD_STYLES)} animated HUD cores. "
+            "Speaking, thinking "
+            "and listening each have distinct motion.")
 
     def _refresh_voice_toggle_btn(self):
         from memory.config_manager import get_voice, VOICE_GENDERS
@@ -7055,10 +7748,11 @@ class MainWindow(QMainWindow):
             self.on_voice_change()
 
     def _toggle_hud_style(self):
-        """Swap the centrepiece. Both objects stay in memory, so the change is
-        instant and switching back costs nothing."""
-        from memory.config_manager import get_hud_style, save_hud_style
-        want = "core" if get_hud_style() == "face" else "face"
+        """Cycle through the HUD styles; the original face and reactor remain."""
+        from memory.config_manager import (HUD_STYLES, get_hud_style,
+                                           save_hud_style)
+        current = get_hud_style()
+        want = HUD_STYLES[(HUD_STYLES.index(current) + 1) % len(HUD_STYLES)]
         save_hud_style(want)
         try:
             self.hud.hud_style = want
@@ -7066,9 +7760,7 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._refresh_hud_btn()
-        self._log.append_log(
-            "SYS: HUD switched to the animated face." if want == "face"
-            else "SYS: HUD switched to the reactor core.")
+        self._log.append_log(f"SYS: HUD switched to {want.upper()}.")
 
     def _toggle_ptt(self):
         from memory.config_manager import (get_push_to_talk_enabled,

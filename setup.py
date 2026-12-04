@@ -1,5 +1,5 @@
 """
-LINAX Agent V1.0 — one-time setup.
+LINAX Agent V1.3 — one-time setup.
 Developed by ABDULLAH AL SALEM (REDOM).
 
 Installs the Python dependencies for THIS operating system only: the OS-specific
@@ -48,7 +48,7 @@ def _check_python() -> None:
               f"{MAX_PY[0]}.{MAX_PY[1]} and run setup with that.")
         return
     if v < MIN_PY:
-        print(f"\n❌ Python {v[0]}.{v[1]} detected — LINAX Agent V1.0 needs at "
+        print(f"\n❌ Python {v[0]}.{v[1]} detected — LINAX Agent V1.3 needs at "
               f"least Python {MIN_PY[0]}.{MIN_PY[1]}.")
         print("   Install a supported version and run setup with it, e.g.:")
         print(f"     py -{MIN_PY[0]}.{MIN_PY[1]} setup.py        (Windows)")
@@ -68,7 +68,7 @@ def _check_assets() -> None:
 
 
 def main() -> None:
-    print(f"⚙  LINAX Agent V1.0 setup — detected OS: {OS or 'unknown'}, "
+    print(f"⚙  LINAX Agent V1.3 setup — detected OS: {OS or 'unknown'}, "
           f"Python {sys.version_info[0]}.{sys.version_info[1]}")
     _check_python()
 

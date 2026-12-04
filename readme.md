@@ -79,6 +79,7 @@ It's not just an assistant — it's an extension of your digital life.
 | 🎙️ Real-time Voice | Ultra-low latency conversation in any language via Gemini Live API |
 | 🎨 Live Theming | Recolour the entire HUD from a hue wheel or hex — the avatar retints with it |
 | 〰️ Reactive HUD | Waveform pulses to real audio — your mic while listening, LINAX while speaking |
+| 🌌 Animated HUD Cores | Cycle between the original face/reactor, orbital and neural bloom cores, plus stellar mesh, quantum wave, circuit sphere and particle sphere designs — each reacts differently while listening, thinking and speaking |
 | 🎙️ Voice Picker | Choose from 5 native Gemini voices and switch live from the UI — no restart |
 | ♾️ Unlimited Sessions | Sliding-window context compression — one conversation can last for hours |
 | 🖥️ System Control | Launch apps, adjust volume/brightness, WiFi, shortcuts, power — all by voice |
@@ -130,6 +131,8 @@ It's not just an assistant — it's an extension of your digital life.
 | **③ Speaking** | Piper — a neural voice in ~50 languages, on this machine — your system's own voices, or ElevenLabs |
 
 Each part has a **TEST** button that connects, measures and reports in a sentence — *"Answered in 0.36s"*, *"Nothing answered at that address — is the server running?"*, *"No model called 'qwen3:9b' at that address."* Setting this up without one means guessing which of four things is wrong.
+
+For a hosted API, choose its service, enter the API key, and the model picker reads the models offered by that endpoint. If you picked it under **BACKGROUND REQUESTS**, choose **USE THIS AI FOR THE CONVERSATION** to make it the main assistant; then press **SAVE & APPLY** to reconnect. Model lists are kept separate per endpoint and key, and switching endpoints clears the old model and key so they are not sent to the wrong service.
 
 **The form is generated.** Every field comes from the provider's own declaration, so adding a provider is one file in `providers/` and the interface does not change — the same promise the plugin system makes about skills.
 

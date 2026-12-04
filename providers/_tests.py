@@ -955,6 +955,54 @@ def test_voices_follow_the_language():
           not _accepts_language(SystemTTS({})))
 
 
+def test_hud_styles():
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+    section("[20] Eight animated HUD styles")
+    try:
+        from PyQt6.QtGui import QImage
+        from PyQt6.QtWidgets import QApplication
+        import ui as UI
+        from memory.config_manager import HUD_STYLES
+    except Exception as e:
+        check("Qt HUD renderer available", False, str(e))
+        return
+
+    app = QApplication.instance() or QApplication([])
+    check("face and reactor styles remain first and unchanged",
+          HUD_STYLES[:2] == ("face", "core"), str(HUD_STYLES))
+    check("three reference-inspired styles replaced galaxy and prism",
+          HUD_STYLES[2:] == ("orbit", "bloom", "stellar_mesh",
+                             "quantum_wave", "circuit_sphere",
+                             "particle_sphere")
+          and "galaxy" not in HUD_STYLES and "prism" not in HUD_STYLES,
+          str(HUD_STYLES[2:]))
+
+    canvas = UI.HudCanvas("")
+    canvas.resize(360, 420)
+    image = QImage(360, 420, QImage.Format.Format_ARGB32)
+    try:
+        for style in HUD_STYLES:
+            canvas.hud_style = style
+            for state in ("LISTENING", "THINKING", "SPEAKING"):
+                canvas.state = state
+                canvas.speaking = state == "SPEAKING"
+                canvas._amp_disp = 0.35 if canvas.speaking else 0.08
+                canvas._core_phase = 1.7
+                image.fill(0)
+                canvas.render(image)
+        app.processEvents()
+        check("all eight render across listening, thinking, and speaking",
+              True)
+    except Exception as e:
+        check("all eight render across listening, thinking, and speaking",
+              False, str(e))
+    finally:
+        canvas._tmr.stop()
+        canvas.close()
+
+
 def test_panel_settings_survive():
     """The settings panel: does what you choose come back?
 
@@ -980,12 +1028,13 @@ def test_panel_settings_survive():
                                        save_provider_config,
                                        save_provider_mode,
                                        save_sidecar_provider)
-
     restore = json.loads(
         (Path(__file__).resolve().parent.parent /
          "config" / "api_keys.json").read_text(encoding="utf-8")).get("providers")
 
+    real_fetch_models = UI.ProvidersOverlay._fetch_models
     try:
+        UI.ProvidersOverlay._fetch_models = lambda self, pid: None
         save_provider_mode("gemini")
         save_pipeline(stt="", llm="", tts="")
         save_sidecar_provider("")
@@ -1030,6 +1079,12 @@ def test_panel_settings_survive():
                   get_provider_config("openai_compat").get("base_url", "")
                   .endswith("11434/v1"),
                   str(get_provider_config("openai_compat")))
+            ov._use_sidecar_for_conversation()
+            check("selected AI can become the main conversation engine",
+                  ov._mode == "pipeline"
+                  and ov._pipe.get("llm") == "openai_compat"
+                  and ov._picked.get("llm") == "ollama",
+                  f"{ov._mode} / {ov._pipe} / {ov._picked}")
 
         # -- typing survives a redraw ----------------------------------------
         if "openai_compat" in ov._edits:
@@ -1080,11 +1135,44 @@ def test_panel_settings_survive():
               all(ov2._pipe.get(s) for s in ("stt", "llm", "tts")),
               str(ov2._pipe))
 
+        # One compatibility module backs many services. Their model lists must
+        # not share a cache just because they have the same provider id.
+        ollama_key = ov2._model_cache_key("openai_compat", {
+            "base_url": "http://127.0.0.1:11434/v1", "api_key": ""})
+        groq_key = ov2._model_cache_key("openai_compat", {
+            "base_url": "https://api.groq.com/openai/v1", "api_key": "test-key"})
+        ov2._model_cache[("openai_compat", ollama_key)] = [("local", "local")]
+        ov2._model_cache[("openai_compat", groq_key)] = [("cloud", "cloud")]
+        check("model lists are isolated by endpoint and API key",
+              ollama_key != groq_key
+              and ov2._model_cache[("openai_compat", ollama_key)][0][0] == "local"
+              and ov2._model_cache[("openai_compat", groq_key)][0][0] == "cloud")
+        switched = ov2._catalog_values("groq", {
+            "values": {"base_url": "https://api.groq.com/openai/v1"}}, {
+                "base_url": "http://127.0.0.1:11434/v1",
+                "model": "qwen3:8b", "api_key": "old-key"})
+        check("switching API endpoints clears stale model and credentials",
+              switched.get("model") == "" and switched.get("api_key") == "")
+
+        model = ov2._edits.get("openai_compat", {}).get("model")
+        changed = []
+        ov2.changed.connect(lambda: changed.append(True))
+        if model is not None:
+            model[0].setCurrentText("qwen3:14b")
+            ov2._apply()
+        check("changing the active model requests a reconnect",
+              bool(changed)
+              and get_provider_config("openai_compat").get("model") == "qwen3:14b",
+              str(changed))
+
         # -- the wheel does not change a box you scroll past -----------------
         combos = ov2.findChildren(QComboBox)
         check(f"all {len(combos)} boxes ignore the wheel unless focused",
               combos and all(isinstance(c, UI._ScrollSafeCombo) for c in combos))
     finally:
+        app.processEvents()
+        app.processEvents()
+        UI.ProvidersOverlay._fetch_models = real_fetch_models
         from memory.config_manager import _patch_config
         _patch_config(providers=restore or {})
 
@@ -1364,6 +1452,7 @@ async def main() -> int:
     test_voices_follow_the_language()
     test_voice_folder_is_writable()
     test_a_chosen_voice_downloads_itself()
+    test_hud_styles()
     test_panel_settings_survive()
     test_proactive_checkin_schedule()
     test_awareness_defaults_off_and_persists()
